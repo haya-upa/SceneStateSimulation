@@ -1,0 +1,564 @@
+using System.IO;
+using UnityEngine;
+using Newtonsoft.Json;
+using Unity.AI.Navigation;
+using UnityEngine.AI;
+using GLTFast;
+using System.Threading.Tasks;
+
+public class SceneStateBuilder : MonoBehaviour
+{
+    
+    public float furnitureColliderMargin = 0.05f;
+
+    Vector3 sceneOffset = Vector3.zero;
+
+    async void Start()
+    {
+        string path = Path.Combine(
+            Application.streamingAssetsPath,
+            "sample_unified-1_scenestate.json"
+        );
+
+        string json = File.ReadAllText(path);
+
+        SceneStateRoot root =
+            JsonConvert.DeserializeObject<SceneStateRoot>(json);
+
+        sceneOffset = CalculateSceneOffset(root);
+
+        foreach (var element in root.scene.arch.elements)
+        {
+            if (element.type == "Floor")
+            {
+                CreateFloor(element);
+            }
+            else if (element.type == "Wall")
+            {
+                CreateWall(element);
+            }
+        }
+
+        foreach (var obj in root.scene.@object)
+        {
+            CreateFurniture(obj);
+        }
+
+        BuildNavMesh();
+        await LoadGlbVisual();
+        HidePhysicsRenderers();
+    }
+
+    Vector3 CalculateSceneOffset(SceneStateRoot root)
+    {
+        float minX = float.MaxValue;
+        float maxX = float.MinValue;
+        float minZ = float.MaxValue;
+        float maxZ = float.MinValue;
+
+        foreach (var element in root.scene.arch.elements)
+        {
+            if (element.points == null) continue;
+
+            foreach (var p in element.points)
+            {
+                Vector3 u = new Vector3(
+                    p[0],
+                    p[2],
+                    p[1]
+                );
+
+                minX = Mathf.Min(minX, u.x);
+                maxX = Mathf.Max(maxX, u.x);
+                minZ = Mathf.Min(minZ, u.z);
+                maxZ = Mathf.Max(maxZ, u.z);
+            }
+        }
+
+        return new Vector3(
+            (minX + maxX) / 2f,
+            0f,
+            (minZ + maxZ) / 2f
+        );
+    }
+
+    Vector3 ToUnityPosition(float x, float y, float z)
+    {
+        Vector3 u = new Vector3(
+            x,
+            z,
+            y
+        );
+
+        return u - sceneOffset;
+    }
+
+    void CreateFloor(ArchElement floor)
+    {
+        float minX = float.MaxValue;
+        float maxX = float.MinValue;
+        float minY = float.MaxValue;
+        float maxY = float.MinValue;
+
+        float floorZ = floor.points[0][2];
+
+        foreach (var p in floor.points)
+        {
+            minX = Mathf.Min(minX, p[0]);
+            maxX = Mathf.Max(maxX, p[0]);
+            minY = Mathf.Min(minY, p[1]);
+            maxY = Mathf.Max(maxY, p[1]);
+        }
+
+        float width = maxX - minX;
+        float depth = maxY - minY;
+
+        GameObject floorObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        floorObj.name = "AutoFloor";
+
+        Vector3 center = ToUnityPosition(
+            (minX + maxX) / 2f,
+            (minY + maxY) / 2f,
+            floorZ
+        );
+
+        floorObj.transform.position = center;
+
+        floorObj.transform.localScale = new Vector3(
+            width,
+            0.05f,
+            depth
+        );
+
+        SetNavArea(floorObj, "Walkable");
+    }
+
+    void CreateWall(ArchElement wall)
+    {
+        if (wall.points == null || wall.points.Length < 2)
+        {
+            Debug.LogWarning("Wall points が不足: " + wall.id);
+            return;
+        }
+
+        Vector3 p1 = ToUnityPosition(
+            wall.points[0][0],
+            wall.points[0][1],
+            wall.points[0][2]
+        );
+
+        Vector3 p2 = ToUnityPosition(
+            wall.points[1][0],
+            wall.points[1][1],
+            wall.points[1][2]
+        );
+
+        float height = wall.height > 0 ? wall.height : 3f;
+        float thickness = wall.depth > 0 ? wall.depth : 0.1f;
+
+        float minX = Mathf.Min(p1.x, p2.x);
+        float maxX = Mathf.Max(p1.x, p2.x);
+        float minZ = Mathf.Min(p1.z, p2.z);
+        float maxZ = Mathf.Max(p1.z, p2.z);
+
+        float lengthX = maxX - minX;
+        float lengthZ = maxZ - minZ;
+
+        GameObject wallObj = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        wallObj.name = wall.id + "_Wall";
+
+        wallObj.transform.position = new Vector3(
+            (minX + maxX) / 2f,
+            height / 2f,
+            (minZ + maxZ) / 2f
+        );
+
+        if (lengthX > lengthZ)
+        {
+            wallObj.transform.localScale = new Vector3(
+                lengthX,
+                height,
+                thickness
+            );
+        }
+        else
+        {
+            wallObj.transform.localScale = new Vector3(
+                thickness,
+                height,
+                lengthZ
+            );
+        }
+
+        wallObj.transform.rotation = Quaternion.identity;
+
+        SetNavArea(wallObj, "Not Walkable");
+    }
+
+    void CreateFurniture(ObjectData obj)
+    {
+        if (obj.bbox == null ||
+            obj.bbox.size == null ||
+            obj.bbox.position == null)
+        {
+            Debug.LogWarning("bboxなし: " + obj.id);
+            return;
+        }
+
+        Vector3 pos = ToUnityPosition(
+            obj.bbox.position[0],
+            obj.bbox.position[1],
+            obj.bbox.position[2]
+        );
+
+        float width = obj.bbox.size[0];
+        float height = obj.bbox.size[1];
+        float depth = obj.bbox.size[2];
+
+        GameObject go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        go.name = obj.class_label + "_" + obj.id;
+
+        go.transform.position = new Vector3(
+            pos.x,
+            height / 2f,
+            pos.z
+        );
+
+        go.transform.localScale = new Vector3(
+            width,
+            height,
+            depth
+        );
+
+        BoxCollider collider = go.GetComponent<BoxCollider>();
+
+        collider.size = new Vector3(
+            1f + (furnitureColliderMargin * 2f / width),
+            1f,
+            1f + (furnitureColliderMargin * 2f / depth)
+        );
+
+        SetNavArea(go, "Not Walkable");
+    }
+
+    void SetNavArea(GameObject go, string areaName)
+    {
+        NavMeshModifier modifier = go.AddComponent<NavMeshModifier>();
+        modifier.overrideArea = true;
+
+        int area = NavMesh.GetAreaFromName(areaName);
+
+        if (area < 0)
+        {
+            area = 0;
+        }
+
+        modifier.area = area;
+    }
+
+    void BuildNavMesh()
+    {
+        GameObject navObj = new GameObject("AutoNavMeshSurface");
+
+        NavMeshSurface surface = navObj.AddComponent<NavMeshSurface>();
+
+        surface.collectObjects = CollectObjects.All;
+        surface.useGeometry = NavMeshCollectGeometry.PhysicsColliders;
+
+        surface.overrideVoxelSize = true;
+        surface.voxelSize = 0.02f;
+
+        surface.overrideTileSize = true;
+        surface.tileSize = 64;
+
+        surface.BuildNavMesh();
+    }
+
+    async Task LoadGlbVisual()
+    {
+        string glbPath = Path.Combine(
+            Application.streamingAssetsPath,
+            "sample_unified-1_scenestate.glb"
+        );
+
+        GameObject visualRoot = new GameObject("GLB_Visual");
+
+        var gltf = new GltfImport();
+
+        bool loaded = await gltf.Load(glbPath);
+
+        if (!loaded)
+        {
+            Debug.LogError("GLB読み込み失敗: " + glbPath);
+            return;
+        }
+
+        await Task.Yield();
+
+        Renderer[] glbRenderers =
+            visualRoot.GetComponentsInChildren<Renderer>(true);
+
+        Debug.Log("GLB Renderer Count: " + glbRenderers.Length);
+
+        DebugBounds(visualRoot);
+
+
+        bool instantiated = await gltf.InstantiateMainSceneAsync(visualRoot.transform);
+
+        if (!instantiated)
+        {
+            Debug.LogError("GLB生成失敗");
+            return;
+        }
+
+        FixGlbCoordinateAndScale(visualRoot);
+        Debug.Log("GLB表示完了");
+    }
+
+    void FixGlbCoordinateAndScale(GameObject visualRoot)
+    {
+        visualRoot.transform.position = Vector3.zero;
+
+        // GLB: Z-up → Unity: Y-up
+        visualRoot.transform.rotation = Quaternion.Euler(-90f, 0f, 0f);
+
+        // まずスケールを初期化
+        visualRoot.transform.localScale = Vector3.one;
+
+        Bounds glbBounds = CalculateBounds(visualRoot);
+        Bounds floorBounds = CalculateFloorBounds();
+
+        if (glbBounds.size.x <= 0f || glbBounds.size.z <= 0f)
+        {
+            Debug.LogError("GLB Bounds が不正です: " + glbBounds.size);
+            return;
+        }
+
+        // 回転後のGLB床面は Unity上の X-Z
+        float scaleX = floorBounds.size.x / glbBounds.size.x;
+        float scaleZ = floorBounds.size.z / glbBounds.size.z;
+
+        // 床面だけ一律拡大
+        float horizontalScale = Mathf.Min(scaleX, scaleZ);
+
+        // 重要：GLBの高さ方向である local Z は拡大しない
+        visualRoot.transform.localScale = new Vector3(
+            horizontalScale,
+            horizontalScale,
+            1f
+        );
+
+        glbBounds = CalculateBounds(visualRoot);
+
+        Vector3 offset = new Vector3(
+            floorBounds.center.x - glbBounds.center.x,
+            floorBounds.min.y - glbBounds.min.y,
+            floorBounds.center.z - glbBounds.center.z
+        );
+
+        visualRoot.transform.position += offset;
+
+        Debug.Log("=== GLB補正完了 ===");
+        Debug.Log("Horizontal Scale: " + horizontalScale);
+        Debug.Log("GLB Bounds After: " + CalculateBounds(visualRoot).size);
+    }
+
+    void AlignGlbToPhysicsRoom(GameObject visualRoot)
+    {
+        Bounds glbBounds = CalculateBounds(visualRoot);
+        Bounds physicsBounds = CalculatePhysicsBounds();
+
+        Vector3 glbCenter = glbBounds.center;
+        Vector3 physicsCenter = physicsBounds.center;
+
+        visualRoot.transform.position += new Vector3(
+            physicsCenter.x - glbCenter.x,
+            physicsCenter.y - glbCenter.y,
+            physicsCenter.z - glbCenter.z
+        );
+    }
+
+    Bounds CalculateFloorBounds()
+    {
+        GameObject floor = GameObject.Find("AutoFloor");
+
+        if (floor == null)
+        {
+            Debug.LogError("AutoFloor が見つかりません");
+            return new Bounds(Vector3.zero, Vector3.one);
+        }
+
+        Renderer r = floor.GetComponent<Renderer>();
+        return r.bounds;
+    }
+    Bounds CalculatePhysicsRoomBounds()
+    {
+        GameObject floor = GameObject.Find("AutoFloor");
+
+        if (floor == null)
+        {
+            Debug.LogError("AutoFloor が見つかりません");
+            return new Bounds(Vector3.zero, Vector3.one);
+        }
+
+        Renderer floorRenderer = floor.GetComponent<Renderer>();
+        Bounds bounds = floorRenderer.bounds;
+
+        GameObject[] allObjects =
+            FindObjectsByType<GameObject>(FindObjectsSortMode.None);
+
+        foreach (var obj in allObjects)
+        {
+            if (obj.name.StartsWith("wall_"))
+            {
+                Renderer r = obj.GetComponent<Renderer>();
+
+                if (r != null)
+                {
+                    bounds.Encapsulate(r.bounds);
+                }
+            }
+        }
+
+        return bounds;
+    }
+
+    Bounds CalculateBounds(GameObject root)
+    {
+        Renderer[] renderers =
+            root.GetComponentsInChildren<Renderer>(true);
+
+        if (renderers.Length == 0)
+        {
+            Debug.LogWarning("Rendererが見つかりません: " + root.name);
+            return new Bounds(root.transform.position, Vector3.zero);
+        }
+
+        Bounds bounds = renderers[0].bounds;
+
+        for (int i = 1; i < renderers.Length; i++)
+        {
+            bounds.Encapsulate(renderers[i].bounds);
+        }
+
+        return bounds;
+    }
+    Bounds CalculatePhysicsBounds()
+    {
+        GameObject floor = GameObject.Find("AutoFloor");
+
+        if (floor == null)
+        {
+            return new Bounds(Vector3.zero, Vector3.one);
+        }
+
+        Renderer r = floor.GetComponent<Renderer>();
+
+        return r.bounds;
+    }
+
+    void HidePhysicsRenderers()
+    {
+        GameObject[] allObjects =
+            FindObjectsByType<GameObject>(FindObjectsSortMode.None);
+
+        foreach (var obj in allObjects)
+        {
+            if (obj.name == "AutoFloor" ||
+                obj.name.StartsWith("wall_") ||
+                obj.name.Contains("table") ||
+                obj.name.Contains("chair") ||
+                obj.name.Contains("sofa") ||
+                obj.name.Contains("stand") ||
+                obj.name.Contains("console"))
+            {
+                Renderer renderer = obj.GetComponent<Renderer>();
+
+                if (renderer != null)
+                {
+                    renderer.enabled = false;
+                }
+            }
+        }
+    }
+    
+    
+    void DebugAllRenderers()
+    {
+        Renderer[] renderers = FindObjectsByType<Renderer>(FindObjectsSortMode.None);
+
+        foreach (var r in renderers)
+        {
+            Debug.Log(
+                "Renderer: " + r.gameObject.name +
+                " / root: " + r.transform.root.name +
+                " / center: " + r.bounds.center +
+                " / size: " + r.bounds.size
+            );
+        }
+    }
+
+    void DebugBoundsFromScene()
+    {
+        Bounds physicsBounds = CalculatePhysicsBounds();
+
+        Debug.Log("=== Physics Bounds ===");
+        Debug.Log("Physics Center: " + physicsBounds.center);
+        Debug.Log("Physics Size: " + physicsBounds.size);
+
+        Renderer[] renderers = FindObjectsByType<Renderer>(FindObjectsSortMode.None);
+
+        Bounds? glbBounds = null;
+
+        foreach (var r in renderers)
+        {
+            if (r.gameObject.name.StartsWith("Auto")) continue;
+            if (r.gameObject.name.StartsWith("wall_")) continue;
+            if (r.gameObject.name.Contains("table")) continue;
+            if (r.gameObject.name.Contains("chair")) continue;
+            if (r.gameObject.name.Contains("sofa")) continue;
+            if (r.gameObject.name.Contains("stand")) continue;
+            if (r.gameObject.name.Contains("console")) continue;
+            if (r.gameObject.name.Contains("lamp")) continue;
+
+            if (glbBounds == null)
+            {
+                glbBounds = r.bounds;
+            }
+            else
+            {
+                Bounds b = glbBounds.Value;
+                b.Encapsulate(r.bounds);
+                glbBounds = b;
+            }
+        }
+
+        if (glbBounds == null)
+        {
+            Debug.LogWarning("GLBらしきRendererが見つかりません");
+            return;
+        }
+
+        Debug.Log("=== GLB Bounds From Scene ===");
+        Debug.Log("GLB Center: " + glbBounds.Value.center);
+        Debug.Log("GLB Size: " + glbBounds.Value.size);
+    }
+   void DebugBounds(GameObject visualRoot)
+    {
+        Bounds glbBounds = CalculateBounds(visualRoot);
+        Bounds physicsBounds = CalculatePhysicsBounds();
+
+        Debug.Log("=== Physics Bounds ===");
+        Debug.Log("Physics Center: " + physicsBounds.center);
+        Debug.Log("Physics Size: " + physicsBounds.size);
+
+        Debug.Log("=== GLB Bounds ===");
+        Debug.Log("GLB Center: " + glbBounds.center);
+        Debug.Log("GLB Size: " + glbBounds.size);
+
+        Debug.Log("=== GLB Transform ===");
+        Debug.Log("GLB Position: " + visualRoot.transform.position);
+        Debug.Log("GLB Rotation: " + visualRoot.transform.rotation.eulerAngles);
+        Debug.Log("GLB Scale: " + visualRoot.transform.localScale);
+    }
+}
