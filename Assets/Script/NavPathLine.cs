@@ -6,15 +6,16 @@ public static class NavMeshPathLineVisualizer
     public static void DrawPath(
         Vector3 start,
         Vector3 goal,
-        bool showStartGoalMarkers
+        bool showStartGoalMarkers,
+        Transform parent = null
     )
     {
-        ClearOldPath();
+        ClearOldPath(parent);
 
         if (showStartGoalMarkers)
         {
-            CreateMarker(start, "Start_Point", Color.green, 0.08f);
-            CreateMarker(goal, "Goal_Point", Color.blue, 0.08f);
+            CreateMarker(start, "Start_Point", Color.green, 0.08f, parent);
+            CreateMarker(goal, "Goal_Point", Color.blue, 0.08f, parent);
         }
 
         NavMeshPath path = new NavMeshPath();
@@ -41,6 +42,14 @@ public static class NavMeshPathLineVisualizer
         }
 
         GameObject lineObj = new GameObject("Agent_Path_Line");
+        
+        if (parent != null)
+        {
+            lineObj.transform.SetParent(
+                parent,
+                true
+            );
+        }
 
         LineRenderer line = lineObj.AddComponent<LineRenderer>();
 
@@ -73,11 +82,20 @@ public static class NavMeshPathLineVisualizer
         Vector3 position,
         string name,
         Color color,
-        float size
+        float size,
+        Transform parent
     )
     {
         GameObject marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         marker.name = name;
+
+        if (parent != null)
+        {
+            marker.transform.SetParent(
+                parent,
+                true
+            );
+        }
 
         marker.transform.position = position + Vector3.up * 0.04f;
         marker.transform.localScale = new Vector3(size, size, size);
@@ -85,7 +103,7 @@ public static class NavMeshPathLineVisualizer
         Collider collider = marker.GetComponent<Collider>();
         if (collider != null)
         {
-            Object.Destroy(collider);
+            SafeDestroy(collider);
         }
 
         Renderer renderer = marker.GetComponent<Renderer>();
@@ -115,24 +133,43 @@ public static class NavMeshPathLineVisualizer
         return material;
     }
 
-    static void ClearOldPath()
+    static void ClearOldPath(Transform parent)
     {
-        GameObject oldLine = GameObject.Find("Agent_Path_Line");
-        if (oldLine != null)
+        if (parent == null)                      // 親がなければ
         {
-            Object.Destroy(oldLine);
+            return;                              // 何もしない
         }
 
-        GameObject oldStart = GameObject.Find("Start_Point");
-        if (oldStart != null)
+        for (int i = parent.childCount - 1; i >= 0; i--)
         {
-            Object.Destroy(oldStart);
-        }
+            Transform child = parent.GetChild(i);              // 子を取得
+            if (
+                child.name != "Agent_Path_Line" &&
+                child.name != "Start_Point" &&
+                child.name != "Goal_Point"
+            )continue;                        // 関係ない子は無視
 
-        GameObject oldGoal = GameObject.Find("Goal_Point");
-        if (oldGoal != null)
+            SafeDestroy(
+                child.gameObject
+            );                                   // 古い表示を削除
+        }
+    }
+
+    static void SafeDestroy(Object obj)// 削除対象
+    {
+    if (obj == null) return;           // null確認 nullなら終了
+
+        if (Application.isPlaying)               // Play Modeなら
         {
-            Object.Destroy(oldGoal);
+            Object.Destroy(
+                obj
+            );                                   // 遅延削除
+        }
+        else                                     // Edit Modeなら
+        {
+            Object.DestroyImmediate(
+                obj
+            );                                   // 即時削除
         }
     }
 }

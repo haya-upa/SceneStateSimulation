@@ -8,7 +8,8 @@ public static class FurnitureNavigationPointBuilder
         List<GameObject> furnitureObjects,
         float offsetFromFurniture,
         float navMeshSampleRadius,
-        bool createDebugMarkers
+        bool createDebugMarkers,
+        Transform markerParent = null        // マーカーの親
     )
     {
         List<Vector3> points = new List<Vector3>();
@@ -59,7 +60,11 @@ public static class FurnitureNavigationPointBuilder
 
                     if (createDebugMarkers)
                     {
-                        CreateMarker(navPoint, furniture.name);
+                        CreateMarker(
+                            navPoint,
+                            furniture.name,
+                            markerParent
+                        );
                     }
 
                     Debug.Log(
@@ -76,12 +81,20 @@ public static class FurnitureNavigationPointBuilder
         return points;
     }
 
-    static void CreateMarker(Vector3 position, string furnitureName)
+    static void CreateMarker(Vector3 position, string furnitureName, Transform markerParent)
     {
         GameObject marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         marker.name = "NavPoint_" + furnitureName;
         marker.transform.position = position + Vector3.up * 0.04f;
         marker.transform.localScale = new Vector3(0.08f, 0.08f, 0.08f);
+
+        if (markerParent != null)                // 親が指定済みか
+        {
+            marker.transform.SetParent(
+                markerParent,
+                true
+            );                                   // 親の子にする
+        }
 
         Collider collider = marker.GetComponent<Collider>();
         if (collider != null)
@@ -100,13 +113,7 @@ public static class FurnitureNavigationPointBuilder
     {
         if (obj == null) return;
 
-        if (Application.isPlaying)
-        {
-            Object.Destroy(obj);
-        }
-        else
-        {
-            Object.DestroyImmediate(obj);
-        }
+        if (Application.isPlaying) Object.Destroy(obj);
+        else Object.DestroyImmediate(obj);
     }
 }

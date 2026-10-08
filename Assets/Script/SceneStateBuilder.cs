@@ -6,7 +6,7 @@ using Newtonsoft.Json;
 public class SceneStateBuilder : MonoBehaviour
 {
     [Header("Input")]
-    public string jsonFileName = "sample_unified-1_scenestate.json";
+    public string jsonFileName = "offi_repaint/sample_unified-1_scenestate.json";
 
     [Header("Debug")]
     public bool debugObjectSize = true;
@@ -20,11 +20,6 @@ public class SceneStateBuilder : MonoBehaviour
 
     [Header("Wall")]
     public float defaultWallThickness = 0.1f;
-
-    [Header("Furniture Wall Resolve")]
-    public bool resolveFurnitureWallOverlap = true;
-    public float furnitureWallPadding = 0.02f;
-    public float maxFurnitureCorrection = 0.10f;
 
     [Header("GLB Visual")]
     public bool loadGlbVisual = false;
@@ -66,6 +61,11 @@ public class SceneStateBuilder : MonoBehaviour
 
     private SceneCoordinate coordinate;
 
+    private const string GeneratedSceneRootName =
+        "GeneratedSceneRoot";                         // 生成環境の親名
+
+    private GameObject generatedSceneRoot;            // 現在の生成環境
+    private Transform navigationDebugRoot;       // Nav表示用の親
     private readonly List<GameObject> floorObjects = new List<GameObject>();
     private readonly List<GameObject> wallObjects = new List<GameObject>();
     private readonly List<GameObject> furnitureObjects = new List<GameObject>();
@@ -85,15 +85,57 @@ public class SceneStateBuilder : MonoBehaviour
     {
         await BuildScene();
     }
-    async System.Threading.Tasks.Task BuildScene()
-    {
-        SceneStateRoot root = LoadSceneStateJson();
 
+    public async void BuildSceneFromFile(
+        string absoluteJsonPath
+    )
+    {
+        if (
+            string.IsNullOrWhiteSpace(
+                absoluteJsonPath
+            )
+        )
+        {
+            Debug.LogError(
+                "JSONパスが空です。"
+            );
+
+            return;
+        }
+
+        await BuildScene(
+            absoluteJsonPath
+        );
+    }
+
+   async System.Threading.Tasks.Task BuildScene(
+        string absoluteJsonPath = null
+    )
+    {
+        SceneStateRoot root;
+
+        if (
+            string.IsNullOrWhiteSpace(
+                absoluteJsonPath
+            )
+        )
+        {
+            root =
+                LoadSceneStateJson();
+        }
+        else
+        {
+            root = LoadSceneStateJsonFromPath(
+                    absoluteJsonPath
+                );
+    
+        }
         if (root == null)
         {
             Debug.LogError("SceneState JSON の読み込みに失敗しました");
             return;
         }
+        PrepareGeneratedSceneRoot();    //前回環境を初期化
 
         coordinate = new SceneCoordinate(root);
 
@@ -101,24 +143,22 @@ public class SceneStateBuilder : MonoBehaviour
         BuildWalls(root);
         BuildFurniture(root);
 
-        if (resolveFurnitureWallOverlap)
-        {
-            FurnitureWallResolver.Resolve(
-                furnitureObjects,
-                wallObjects,
-                furnitureWallPadding,
-                maxFurnitureCorrection,
-                true
-            );
-        }
-
        // ===== NavMesh生成 =====
-        NavMeshBuilderHelper.Build(
-            floorObjects,
-            wallObjects,
-            furnitureObjects,
-            true
-        );
+       GameObject navMeshRoot =
+            NavMeshBuilderHelper.Build(
+                floorObjects,                   // 床一覧
+                wallObjects,                    // 壁一覧
+                furnitureObjects,               // 家具一覧
+                true                            // ログ表示
+            );                                  // NavMesh生成
+
+        if (navMeshRoot != null)                // 生成結果を確認
+        {
+            navMeshRoot.transform.SetParent(
+                generatedSceneRoot.transform,
+                true
+            );                                  // 生成Rootの子にする
+        }
 
         // ===== スタート・ゴール候補点を作成して可視化 =====
         List<Vector3> furnitureNavPoints = null;
@@ -130,7 +170,8 @@ public class SceneStateBuilder : MonoBehaviour
                     furnitureObjects,
                     navPointOffsetFromFurniture,
                     navMeshSampleRadius,
-                    showFurnitureNavPointMarkers
+                    showFurnitureNavPointMarkers,
+                    navigationDebugRoot     // Nav表示の親
                 );
 
             Debug.Log(
@@ -171,7 +212,8 @@ public class SceneStateBuilder : MonoBehaviour
             NavMeshPathLineVisualizer.DrawPath(
                 start,
                 goal,
-                showStartGoalMarkers
+                showStartGoalMarkers,
+                navigationDebugRoot     // Nav表示の親
             );
         }
 
@@ -215,15 +257,76 @@ public class SceneStateBuilder : MonoBehaviour
                 floorObjects
             );
         }
+    }
 
-        // ==========================================================
-        // まだ呼ばない処理
-        // 床・壁・家具の形状確認が終わってから戻す
-        // ==========================================================
+    void PrepareGeneratedSceneRoot()                  // 新環境の準備
+    {
+        DeleteOldGeneratedSceneRoot();                // 前回環境を削除
 
-        // NavMeshBuilderHelper.Build(floorObjects, wallObjects, furnitureObjects);
+        floorObjects.Clear();                         // 床一覧を初期化
+        wallObjects.Clear();                          // 壁一覧を初期化
+        furnitureObjects.Clear();                     // 家具一覧を初期化
 
-        // GlbVisualLoader.Load(...);
+        generatedSceneRoot =
+            new GameObject(
+                GeneratedSceneRootName
+            );                                        // 新しい親を作成
+
+        GameObject navigationRoot =
+            new GameObject(
+                "NavigationDebug"
+            );                                        // Nav表示の親を作る
+
+        navigationRoot.transform.SetParent(
+            generatedSceneRoot.transform,
+            false
+        );                                          // 生成環境の子にする
+
+        navigationDebugRoot = navigationRoot.transform;                // Transformを保持    
+
+        Debug.Log("新しい生成環境を作成: " + GeneratedSceneRootName);          // 作成をログ表示
+    }
+
+    void DeleteOldGeneratedSceneRoot()                // 前回環境を削除
+    {
+        GameObject[] sceneObjects =
+            UnityEngine.Object
+            .FindObjectsByType<GameObject>(
+                FindObjectsInactive.Include,          // 非表示も検索
+                FindObjectsSortMode.None              // 並べ替えなし
+            );                                        // 全GameObject取得
+
+        foreach (GameObject sceneObject in sceneObjects)                     // 1個ずつ確認
+        {
+            if (sceneObject == null) continue;                             // nullなら無視
+
+            if (sceneObject.name != GeneratedSceneRootName) continue;                             // 他の物は削除しない
+
+            Unity.AI.Navigation.NavMeshSurface[]
+                surfaces = sceneObject.GetComponentsInChildren<Unity.AI.Navigation.NavMeshSurface>(true);                                    // NavMesh取得
+            
+            foreach (Unity.AI.Navigation.NavMeshSurface surface in surfaces)
+            {
+                if (surface == null) continue;                         // nullなら無視
+                surface.RemoveData();                 // NavMesh登録解除
+            }
+
+            sceneObject.SetActive(false);             // 即座に無効化
+            if (Application.isPlaying)                // Play Modeか判定
+            {
+                UnityEngine.Object.Destroy(
+                    sceneObject
+                );                                    // Play時の削除
+            }
+            else
+            {
+                UnityEngine.Object.DestroyImmediate(
+                    sceneObject
+                );                                    // Editor時の削除
+            }
+        }
+        generatedSceneRoot = null;                    // 古い参照を破棄
+        navigationDebugRoot = null;                  // Nav親の参照も解除
     }
 
     SceneStateRoot LoadSceneStateJson()
@@ -247,11 +350,73 @@ public class SceneStateBuilder : MonoBehaviour
         return root;
     }
 
+    SceneStateRoot LoadSceneStateJsonFromPath(
+        string path
+    )
+    {
+        if (
+            string.IsNullOrWhiteSpace(
+                path
+            )
+        )
+        {
+            Debug.LogError(
+                "JSONファイルパスが空です。"
+            );
+
+            return null;
+        }
+
+        if (!File.Exists(path))
+        {
+            Debug.LogError(
+                "JSONファイルが見つかりません: " +
+                path
+            );
+
+            return null;
+        }
+
+        try
+        {
+            string json =
+                File.ReadAllText(
+                    path
+                );
+
+            SceneStateRoot root =
+                JsonConvert
+                .DeserializeObject<
+                    SceneStateRoot
+                >(
+                    json
+                );
+
+            Debug.Log(
+                "SceneState JSON読込: " +
+                path
+            );
+
+            return root;
+        }
+        catch (
+            System.Exception ex
+        )
+        {
+            Debug.LogError(
+                "SceneState JSON読込失敗\n" +
+                path +
+                "\n" +
+                ex
+            );
+
+            return null;
+        }
+    }
+
     void BuildFloors(SceneStateRoot root)
     {
-        if (root.scene == null ||
-            root.scene.arch == null ||
-            root.scene.arch.elements == null)
+        if (root.scene == null || root.scene.arch == null || root.scene.arch.elements == null)
         {
             Debug.LogError("arch.elements が存在しません");
             return;
@@ -270,6 +435,7 @@ public class SceneStateBuilder : MonoBehaviour
 
             if (floor != null)
             {
+                floor.transform.SetParent(generatedSceneRoot.transform, true);     //親要素を設定
                 floorObjects.Add(floor);
             }
         }
@@ -301,6 +467,7 @@ public class SceneStateBuilder : MonoBehaviour
 
             if (wall != null)
             {
+                wall.transform.SetParent(generatedSceneRoot.transform, true);     //親要素を設定
                 wallObjects.Add(wall);
             }
         }
@@ -330,6 +497,7 @@ public class SceneStateBuilder : MonoBehaviour
 
             if (furniture != null)
             {
+                furniture.transform.SetParent(generatedSceneRoot.transform, true);     //親要素を設定
                 furnitureObjects.Add(furniture);
             }
         }
@@ -356,5 +524,76 @@ public class SceneStateBuilder : MonoBehaviour
                     renderer.enabled = visible;
             }
         }
+    }
+
+    [ContextMenu("Check JSON To Unity Scale")]
+    public void CheckJsonToUnityScale()
+    {
+        // JSONを読み込む
+        SceneStateRoot root = LoadSceneStateJson();
+
+        if (root == null)
+        {
+            Debug.LogError("SceneState JSON の読み込みに失敗しました");
+            return;
+        }
+
+        // JSON → Unity座標変換器を作る
+        SceneCoordinate checkCoordinate = new SceneCoordinate(root);
+
+        // =====================================================
+        // JSON上の同じ床辺の2点をここに入力する
+        // =====================================================
+
+        Vector3 jsonPointA = new Vector3(
+            -58.5f,
+            -56.9f,
+            0.0f
+        );
+
+        Vector3 jsonPointB = new Vector3(
+            -50.3f,
+            -56.9f,
+            0.0f
+        );
+
+        // JSON上での2点間距離
+        float jsonDistance = Vector3.Distance(
+            jsonPointA,
+            jsonPointB
+        );
+
+        // JSON座標をUnity座標へ変換
+        Vector3 unityPointA = checkCoordinate.ToUnityPosition(
+            jsonPointA.x,
+            jsonPointA.y,
+            jsonPointA.z
+        );
+
+        Vector3 unityPointB = checkCoordinate.ToUnityPosition(
+            jsonPointB.x,
+            jsonPointB.y,
+            jsonPointB.z
+        );
+
+        // Unity上での2点間距離
+        float unityDistance = Vector3.Distance(
+            unityPointA,
+            unityPointB
+        );
+
+        // JSON値に対してUnity上で何倍になっているか
+        float scaleRatio = unityDistance / jsonDistance;
+
+        Debug.Log(
+            "=== JSON → Unity Scale Check ===\n" +
+            "JSON Point A = " + jsonPointA + "\n" +
+            "JSON Point B = " + jsonPointB + "\n" +
+            "JSON距離 = " + jsonDistance.ToString("F4") + "\n" +
+            "Unity Point A = " + unityPointA + "\n" +
+            "Unity Point B = " + unityPointB + "\n" +
+            "Unity距離 = " + unityDistance.ToString("F4") + "\n" +
+            "Unity / JSON = " + scaleRatio.ToString("F4")
+        );
     }
 }
