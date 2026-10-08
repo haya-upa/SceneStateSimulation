@@ -14,6 +14,20 @@ public class LayoutBrowserWindow
     private int selectedRoomIndex = -1;
     private int selectedLayoutId = -1;
     private int currentLayoutId = -1;
+    private enum DisplayMode
+    {
+        SimilarityOrder,
+        ThresholdRepresentative
+    }
+
+    private DisplayMode displayMode = DisplayMode.SimilarityOrder;
+
+    private readonly double[] similarityThresholds =
+    {
+        0.3, 0.4, 0.5, 0.6, 0.7, 0.8
+    };
+
+private const double ThresholdTolerance = 0.05;
 
 private Vector2 scrollPosition;
 
@@ -89,6 +103,13 @@ private Vector2 scrollPosition;
             EditorGUILayout.LabelField("現在表示中", "なし");
         }
 
+        displayMode = (DisplayMode)EditorGUILayout.EnumPopup(
+            "表示モード",
+            displayMode
+        );
+
+        EditorGUILayout.Space(5);
+
         EditorGUILayout.Space(8);
 
         DrawLayoutList();
@@ -130,20 +151,73 @@ private Vector2 scrollPosition;
                     1.0
                 );
 
-            foreach (LayoutSimilarityRecord item in similarLayouts)
-            {
-                DrawLayoutRow(
-                    item.layoutId,
-                    item.sampleIndex,
-                    item.fileName,
-                    item.similarity
-                );
-            }
+            if (displayMode == DisplayMode.SimilarityOrder)
+                DrawSimilarityOrder();
+            else
+                DrawThresholdRepresentatives();
         }
-
         EditorGUILayout.EndScrollView();
     }
 
+    private void DrawSimilarityOrder()
+    {
+        foreach (LayoutSimilarityRecord item in similarLayouts)
+        {
+            DrawLayoutRow(
+                item.layoutId,
+                item.sampleIndex,
+                item.fileName,
+                item.similarity
+            );
+        }
+    }
+
+    private void DrawThresholdRepresentatives()
+    {
+        foreach (double threshold in similarityThresholds)
+        {
+            LayoutSimilarityRecord nearest = null;
+            double nearestDifference = double.MaxValue;
+
+            foreach (LayoutSimilarityRecord item in similarLayouts)
+            {
+                double difference =
+                    System.Math.Abs(item.similarity - threshold);
+
+                if (difference > ThresholdTolerance)
+                    continue;
+
+                if (difference < nearestDifference)
+                {
+                    nearest = item;
+                    nearestDifference = difference;
+                }
+            }
+
+            EditorGUILayout.BeginHorizontal();
+
+            GUILayout.Label(
+                "閾値 " + threshold.ToString("F1"),
+                GUILayout.Width(70)
+            );
+
+            if (nearest != null)
+            {
+                DrawLayoutRow(
+                    nearest.layoutId,
+                    nearest.sampleIndex,
+                    nearest.fileName,
+                    nearest.similarity
+                );
+            }
+            else
+            {
+                GUILayout.Label("なし");
+            }
+
+            EditorGUILayout.EndHorizontal();
+        }
+    }
     private void DrawLayoutRow(
         int layoutId,
         int sampleIndex,

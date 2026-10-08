@@ -1,0 +1,26 @@
+実行: add_evaluation_schema.py
+Database:
+D:\unity\s23332082\SceneStateSimulation\Database\layout_catalog.sqlite
+
+Evaluation tables:
+evaluation_runs : OK
+layout_evaluations : OK
+object_evaluations : OK
+pair_evaluations : OK
+
+実行: layout_db.py
+Experiment : apm_full_repaint_jump120_n10_start2000_100samples
+Room group : diningroom_V1
+Layouts    : 100
+Database   : D:\unity\s23332082\SceneStateSimulation\Database\layout_catalog.sqlite
+
+同じ評価条件のEvaluation Runがすでに存在します。
+Evaluation Run ID: 1
+評価結果の再登録をスキップします。
+
+===== 登録結果 =====
+Layouts          : 100
+Latest Eval Run  : 1
+Object Eval      : 1121
+Pair Eval        : 4950
+(base) PS D:\unity\s23332082\SceneStateSimulation\Tools\LayoutDatabase> 
